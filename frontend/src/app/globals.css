@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-50: #eef7f7;
+  --color-brand-100: #d5ecec;
+  --color-brand-200: #acd9d9;
+  --color-brand-300: #78bfc0;
+  --color-brand-400: #4aa1a3;
+  --color-brand-500: #2f8587;
+  --color-brand-600: #216b6e;
+  --color-brand-700: #1d5759;
+  --color-brand-800: #1b4749;
+  --color-brand-900: #193c3e;
+  --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body { @apply bg-slate-50 text-slate-900 antialiased; }
+
+/* Impressão de receitas e atestados (A4) */
+@page { size: A4; margin: 12mm; }
+@media print {
+  .no-print { display: none !important; }
+  body { background: white; }
+  .print-page { box-shadow: none !important; border: none !important; margin: 0 !important; width: auto !important; min-height: auto !important; }
+}

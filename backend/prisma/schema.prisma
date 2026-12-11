@@ -1,0 +1,742 @@
+// CuidaiMed — modelo de dados (PostgreSQL + Prisma)
+// Convenções:
+//  - RN-00: toda entidade de negócio carrega clinic_id (exceto cadastros globais: usuário, médico, especialidade do sistema).
+//  - RN-03: nada com histórico clínico ou financeiro é excluído fisicamente: usamos "active"/status.
+//  - Campos *_enc guardam conteúdo clínico criptografado na aplicação (RN-02).
+
+generator client {
+  provider                    = "prisma-client-py"
+  interface                   = "asyncio"
+  recursive_type_depth        = 5
+  enable_experimental_decimal = true
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- enums
+
+enum Role {
+  GESTOR
+  SECRETARIA
+  MEDICO
+}
+
+enum Sex {
+  MASCULINO
+  FEMININO
+  OUTRO
+  NAO_INFORMADO
+}
+
+enum AddressType {
+  RESIDENCIAL
+  TRABALHO
+  OUTRO
+}
+
+enum AppointmentType {
+  CONSULTA
+  PROCEDIMENTO
+}
+
+enum AppointmentStatus {
+  AGENDADA
+  CONFIRMADA
+  REALIZADA
+  FALTOU
+  CANCELADA
+}
+
+enum PaymentType {
+  PARTICULAR
+  CONVENIO
+}
+
+enum ConfirmationChannel {
+  TELEFONE
+  WHATSAPP
+  EMAIL
+  SMS
+  PRESENCIAL
+}
+
+enum ProcedureCategory {
+  EXAME_LABORATORIAL
+  EXAME_IMAGEM
+  EXAME_CARDIOLOGICO
+  PROCEDIMENTO_CLINICO
+  OUTRO
+}
+
+enum DocStatus {
+  RASCUNHO
+  AGUARDANDO_ASSINATURA
+  ASSINADO
+  FALHA_ASSINATURA
+  DESCARTADO
+}
+
+enum ClinicalDocType {
+  ATESTADO
+  DECLARACAO_COMPARECIMENTO
+  SOLICITACAO_EXAME
+  ENCAMINHAMENTO
+}
+
+enum ProblemStatus {
+  ATIVO
+  RESOLVIDO
+}
+
+enum AllergySeverity {
+  LEVE
+  MODERADA
+  GRAVE
+  NAO_INFORMADA
+}
+
+enum EntryKind {
+  RECEBER
+  PAGAR
+}
+
+enum EntryStatus {
+  ABERTO
+  PAGO
+  CANCELADO
+}
+
+enum PaymentMethod {
+  DINHEIRO
+  PIX
+  CARTAO_CREDITO
+  CARTAO_DEBITO
+  BOLETO
+  TRANSFERENCIA
+  CONVENIO
+  OUTRO
+}
+
+// ---------------------------------------------------------------- contas, clínicas e acesso
+
+/// Plano comercial da plataforma (limites por empresa cliente). Limite nulo = ilimitado.
+model Plan {
+  id            String    @id @default(uuid())
+  name          String    @unique
+  description   String?
+  max_clinics   Int?
+  max_users     Int?
+  monthly_price Decimal?  @db.Decimal(12, 2)
+  annual_price  Decimal?  @db.Decimal(12, 2)
+  active        Boolean   @default(true)
+  created_at    DateTime  @default(now()) @db.Timestamptz(3)
+  updated_at    DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
+  accounts      Account[]
+
+  @@map("plans")
+}
+
+/// Empresa cliente (tenant). Suas clínicas são as filiais.
+model Account {
+  id                  String       @id @default(uuid())
+  name                String /// nome fantasia
+  legal_name          String? /// razão social
+  cnpj                String?      @unique
+  email               String?
+  phone               String?
+  responsible_name    String?
+  notes               String?
+  active              Boolean      @default(true)
+  suspended_reason    String?
+  plan_id             String?
+  plan                Plan?        @relation(fields: [plan_id], references: [id])
+  plan_expires_on     DateTime?    @db.Date
+  billing_cycle       BillingCycle @default(MENSAL)
+  billing_email       String?
+  /// Identificador do cliente no gateway de pagamento (nunca dados de cartão).
+  gateway_customer_id String?
+  invoices            Invoice[]
+  created_at          DateTime     @default(now()) @db.Timestamptz(3)
+  updated_at          DateTime     @default(now()) @updatedAt @db.Timestamptz(3)
+  clinics             Clinic[]
+
+  @@map("accounts")
+}
+
+model Clinic {
+  id         String   @id @default(uuid())
+  account_id String
+  account    Account  @relation(fields: [account_id], references: [id])
+  name       String
+  cnpj       String?
+  phone      String?
+  email      String?
+  cep        String?
+  street     String?
+  number     String?
+  complement String?
+  district   String?
+  city       String?
+  uf         String?
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+  updated_at DateTime @updatedAt @db.Timestamptz(3)
+
+  memberships    Membership[]
+  doctor_links   DoctorClinic[]
+  patients       Patient[]
+  appointments   Appointment[]
+  procedures     Procedure[]
+  health_plans   HealthPlan[]
+  specialties    Specialty[]
+  fin_categories FinancialCategory[]
+  fin_entries    FinancialEntry[]
+
+  @@map("clinics")
+}
+
+model User {
+  id                   String        @id @default(uuid())
+  email                String        @unique
+  name                 String
+  password_hash        String
+  active               Boolean       @default(true)
+  /// Equipe da plataforma (painel /admin): SUPORTE (só leitura) ou ADMIN. Nulo = usuário de clínica.
+  /// Não dá acesso a dados clínicos.
+  platform_role        PlatformRole?
+  /// Senha inicial ou redefinida por terceiros: o usuário deve trocá-la no próximo acesso.
+  must_change_password Boolean       @default(false)
+  last_login_at        DateTime?     @db.Timestamptz(3)
+  created_at           DateTime      @default(now()) @db.Timestamptz(3)
+  updated_at           DateTime      @updatedAt @db.Timestamptz(3)
+
+  memberships    Membership[]
+  refresh_tokens RefreshToken[]
+  doctor         Doctor?
+
+  @@map("users")
+}
+
+model Membership {
+  id         String   @id @default(uuid())
+  user_id    String
+  user       User     @relation(fields: [user_id], references: [id])
+  clinic_id  String
+  clinic     Clinic   @relation(fields: [clinic_id], references: [id])
+  roles      Role[]
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([user_id, clinic_id])
+  @@map("memberships")
+}
+
+model RefreshToken {
+  id         String    @id @default(uuid())
+  user_id    String
+  user       User      @relation(fields: [user_id], references: [id])
+  token_hash String    @unique
+  family_id  String
+  expires_at DateTime  @db.Timestamptz(3)
+  revoked_at DateTime? @db.Timestamptz(3)
+  created_at DateTime  @default(now()) @db.Timestamptz(3)
+  user_agent String?
+  ip         String?
+
+  @@index([family_id])
+  @@map("refresh_tokens")
+}
+
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  clinic_id  String?
+  user_id    String?
+  user_name  String?
+  action     String
+  entity     String
+  entity_id  String?
+  ip         String?
+  details    Json?
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([clinic_id, created_at])
+  @@index([entity, entity_id])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------- cadastros
+
+/// clinic_id nulo = especialidade do sistema (lista CFM); preenchido = criada pela clínica.
+model Specialty {
+  id         String   @id @default(uuid())
+  clinic_id  String?
+  clinic     Clinic?  @relation(fields: [clinic_id], references: [id])
+  name       String
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+  doctors    Doctor[]
+
+  @@index([clinic_id])
+  @@map("specialties")
+}
+
+/// Médico é global (CRM+UF único no sistema, RN-21) e vinculado a clínicas via DoctorClinic (RN-22).
+model Doctor {
+  id           String    @id @default(uuid())
+  user_id      String?   @unique
+  user         User?     @relation(fields: [user_id], references: [id])
+  name         String
+  crm          String
+  crm_uf       String
+  specialty_id String
+  specialty    Specialty @relation(fields: [specialty_id], references: [id])
+  rqe          String?
+  email        String?
+  phone        String?
+  active       Boolean   @default(true)
+  created_at   DateTime  @default(now()) @db.Timestamptz(3)
+  updated_at   DateTime  @updatedAt @db.Timestamptz(3)
+
+  clinics        DoctorClinic[]
+  appointments   Appointment[]
+  record_entries RecordEntry[]
+  prescriptions  Prescription[]
+  documents      ClinicalDocument[]
+
+  @@unique([crm, crm_uf])
+  @@map("doctors")
+}
+
+/// Vínculo médico-clínica com horário de funcionamento e duração padrão (RN-45).
+model DoctorClinic {
+  id                 String   @id @default(uuid())
+  doctor_id          String
+  doctor             Doctor   @relation(fields: [doctor_id], references: [id])
+  clinic_id          String
+  clinic             Clinic   @relation(fields: [clinic_id], references: [id])
+  active             Boolean  @default(true)
+  work_days          Int[]    @default([1, 2, 3, 4, 5]) // 0=domingo ... 6=sábado
+  work_start         String   @default("08:00")
+  work_end           String   @default("18:00")
+  slot_minutes       Int      @default(30)
+  consultation_price Decimal? @db.Decimal(12, 2)
+  created_at         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([doctor_id, clinic_id])
+  @@map("doctor_clinics")
+}
+
+model HealthPlan {
+  id         String   @id @default(uuid())
+  clinic_id  String
+  clinic     Clinic   @relation(fields: [clinic_id], references: [id])
+  name       String
+  ans_code   String?
+  active     Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamptz(3)
+
+  patients     Patient[]
+  appointments Appointment[]
+  fin_entries  FinancialEntry[]
+
+  @@map("health_plans")
+}
+
+model Patient {
+  id               String      @id @default(uuid())
+  clinic_id        String
+  clinic           Clinic      @relation(fields: [clinic_id], references: [id])
+  name             String
+  cpf              String
+  birth_date       DateTime    @db.Date
+  sex              Sex         @default(NAO_INFORMADO)
+  phone            String
+  email            String?
+  health_plan_id   String?
+  health_plan      HealthPlan? @relation(fields: [health_plan_id], references: [id])
+  health_plan_card String?
+  notes            String?
+  active           Boolean     @default(true)
+  created_at       DateTime    @default(now()) @db.Timestamptz(3)
+  updated_at       DateTime    @updatedAt @db.Timestamptz(3)
+
+  addresses      PatientAddress[]
+  appointments   Appointment[]
+  record_entries RecordEntry[]
+  problems       PatientProblem[]
+  allergies      PatientAllergy[]
+  prescriptions  Prescription[]
+  documents      ClinicalDocument[]
+  fin_entries    FinancialEntry[]
+
+  @@unique([clinic_id, cpf])
+  @@index([clinic_id, name])
+  @@map("patients")
+}
+
+model PatientAddress {
+  id         String      @id @default(uuid())
+  patient_id String
+  patient    Patient     @relation(fields: [patient_id], references: [id])
+  clinic_id  String
+  type       AddressType @default(RESIDENCIAL)
+  cep        String
+  street     String
+  number     String
+  complement String?
+  district   String
+  city       String
+  uf         String
+  is_primary Boolean     @default(false)
+  active     Boolean     @default(true)
+  created_at DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([patient_id])
+  @@map("patient_addresses")
+}
+
+model Procedure {
+  id               String            @id @default(uuid())
+  clinic_id        String
+  clinic           Clinic            @relation(fields: [clinic_id], references: [id])
+  name             String
+  category         ProcedureCategory @default(OUTRO)
+  duration_minutes Int               @default(30)
+  price            Decimal           @default(0) @db.Decimal(12, 2)
+  preparation      String?
+  active           Boolean           @default(true)
+  created_at       DateTime          @default(now()) @db.Timestamptz(3)
+
+  appointments Appointment[]
+
+  @@index([clinic_id])
+  @@map("procedures")
+}
+
+// ---------------------------------------------------------------- agenda
+
+/// Sobreposição por médico também é bloqueada no banco por EXCLUDE constraint (ver migração).
+model Appointment {
+  id                   String               @id @default(uuid())
+  clinic_id            String
+  clinic               Clinic               @relation(fields: [clinic_id], references: [id])
+  type                 AppointmentType      @default(CONSULTA)
+  patient_id           String
+  patient              Patient              @relation(fields: [patient_id], references: [id])
+  doctor_id            String?
+  doctor               Doctor?              @relation(fields: [doctor_id], references: [id])
+  procedure_id         String?
+  procedure            Procedure?           @relation(fields: [procedure_id], references: [id])
+  start_at             DateTime             @db.Timestamptz(3)
+  end_at               DateTime             @db.Timestamptz(3)
+  status               AppointmentStatus    @default(AGENDADA)
+  payment_type         PaymentType          @default(PARTICULAR)
+  health_plan_id       String?
+  health_plan          HealthPlan?          @relation(fields: [health_plan_id], references: [id])
+  price                Decimal?             @db.Decimal(12, 2)
+  notes                String?
+  confirmed_at         DateTime?            @db.Timestamptz(3)
+  confirmed_by_id      String?
+  confirmation_channel ConfirmationChannel?
+  cancel_reason        String?
+  cancelled_at         DateTime?            @db.Timestamptz(3)
+  cancelled_by_id      String?
+  completed_at         DateTime?            @db.Timestamptz(3)
+  created_by_id        String?
+  created_at           DateTime             @default(now()) @db.Timestamptz(3)
+  updated_at           DateTime             @updatedAt @db.Timestamptz(3)
+
+  record_entry  RecordEntry?
+  prescriptions Prescription[]
+  documents     ClinicalDocument[]
+  fin_entries   FinancialEntry[]
+
+  @@index([clinic_id, start_at])
+  @@index([doctor_id, start_at])
+  @@index([patient_id])
+  @@map("appointments")
+}
+
+// ---------------------------------------------------------------- prontuário
+
+/// Registro clínico de uma consulta realizada (RN-60), versionado (RN-62/63).
+model RecordEntry {
+  id              String               @id @default(uuid())
+  clinic_id       String
+  patient_id      String
+  patient         Patient              @relation(fields: [patient_id], references: [id])
+  appointment_id  String               @unique
+  appointment     Appointment          @relation(fields: [appointment_id], references: [id])
+  doctor_id       String
+  doctor          Doctor               @relation(fields: [doctor_id], references: [id])
+  author_user_id  String
+  current_version Int                  @default(1)
+  created_at      DateTime             @default(now()) @db.Timestamptz(3)
+  updated_at      DateTime             @updatedAt @db.Timestamptz(3)
+  versions        RecordEntryVersion[]
+
+  @@index([clinic_id, patient_id])
+  @@map("record_entries")
+}
+
+model RecordEntryVersion {
+  id             String      @id @default(uuid())
+  entry_id       String
+  entry          RecordEntry @relation(fields: [entry_id], references: [id])
+  version        Int
+  content_enc    String
+  author_user_id String
+  author_name    String
+  change_reason  String?
+  created_at     DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@unique([entry_id, version])
+  @@map("record_entry_versions")
+}
+
+/// Lista de problemas de saúde (acesso rápido a problemas e intervenções atuais).
+model PatientProblem {
+  id              String        @id @default(uuid())
+  clinic_id       String
+  patient_id      String
+  patient         Patient       @relation(fields: [patient_id], references: [id])
+  description_enc String
+  cid10           String?
+  status          ProblemStatus @default(ATIVO)
+  onset_date      DateTime?     @db.Date
+  resolved_at     DateTime?     @db.Timestamptz(3)
+  created_by_id   String
+  created_by_name String
+  created_at      DateTime      @default(now()) @db.Timestamptz(3)
+  updated_at      DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([clinic_id, patient_id])
+  @@map("patient_problems")
+}
+
+model PatientAllergy {
+  id              String          @id @default(uuid())
+  clinic_id       String
+  patient_id      String
+  patient         Patient         @relation(fields: [patient_id], references: [id])
+  substance_enc   String
+  reaction_enc    String?
+  severity        AllergySeverity @default(NAO_INFORMADA)
+  active          Boolean         @default(true)
+  created_by_id   String
+  created_by_name String
+  created_at      DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@index([clinic_id, patient_id])
+  @@map("patient_allergies")
+}
+
+// ---------------------------------------------------------------- receita e documentos assinados
+
+/// Registro de assinatura (RN-52/55). Guarda o conteúdo canônico assinado (criptografado) e o hash.
+model SignatureRecord {
+  id                  String   @id @default(uuid())
+  clinic_id           String
+  doc_kind            String // RECEITA | ATESTADO | DECLARACAO_COMPARECIMENTO | SOLICITACAO_EXAME | ENCAMINHAMENTO
+  doc_id              String
+  verification_code   String   @unique
+  access_code_enc     String
+  content_hash        String
+  payload_enc         String
+  signature           String
+  provider            String
+  provider_ref        String?
+  is_simulated        Boolean  @default(false)
+  signer_name         String
+  signer_crm          String
+  signer_crm_uf       String
+  certificate_subject String?
+  signed_at           DateTime @db.Timestamptz(3)
+  created_at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([doc_kind, doc_id])
+  @@map("signature_records")
+}
+
+/// Receita (RN-50..55). Assinada = imutável; correção gera nova receita com replaces_id.
+model Prescription {
+  id                   String        @id @default(uuid())
+  clinic_id            String
+  appointment_id       String
+  appointment          Appointment   @relation(fields: [appointment_id], references: [id])
+  patient_id           String
+  patient              Patient       @relation(fields: [patient_id], references: [id])
+  doctor_id            String
+  doctor               Doctor        @relation(fields: [doctor_id], references: [id])
+  author_user_id       String
+  status               DocStatus     @default(RASCUNHO)
+  items_enc            String
+  notes_enc            String?
+  replaces_id          String?       @unique
+  replaces             Prescription? @relation("PrescriptionCorrection", fields: [replaces_id], references: [id])
+  replaced_by          Prescription? @relation("PrescriptionCorrection")
+  correction_reason    String?
+  signature_id         String?       @unique
+  pending_provider_ref String?
+  signature_error      String?
+  issued_at            DateTime?     @db.Timestamptz(3)
+  created_at           DateTime      @default(now()) @db.Timestamptz(3)
+  updated_at           DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([clinic_id, patient_id])
+  @@map("prescriptions")
+}
+
+/// Atestados, declarações, solicitações de exame e encaminhamentos — mesmo fluxo de assinatura.
+model ClinicalDocument {
+  id                   String            @id @default(uuid())
+  clinic_id            String
+  appointment_id       String
+  appointment          Appointment       @relation(fields: [appointment_id], references: [id])
+  patient_id           String
+  patient              Patient           @relation(fields: [patient_id], references: [id])
+  doctor_id            String
+  doctor               Doctor            @relation(fields: [doctor_id], references: [id])
+  author_user_id       String
+  type                 ClinicalDocType
+  status               DocStatus         @default(RASCUNHO)
+  content_enc          String
+  replaces_id          String?           @unique
+  replaces             ClinicalDocument? @relation("DocumentCorrection", fields: [replaces_id], references: [id])
+  replaced_by          ClinicalDocument? @relation("DocumentCorrection")
+  correction_reason    String?
+  signature_id         String?           @unique
+  pending_provider_ref String?
+  signature_error      String?
+  issued_at            DateTime?         @db.Timestamptz(3)
+  created_at           DateTime          @default(now()) @db.Timestamptz(3)
+  updated_at           DateTime          @updatedAt @db.Timestamptz(3)
+
+  @@index([clinic_id, patient_id])
+  @@map("clinical_documents")
+}
+
+// ---------------------------------------------------------------- financeiro
+
+/// clinic_id nulo = categoria padrão do sistema.
+model FinancialCategory {
+  id         String           @id @default(uuid())
+  clinic_id  String?
+  clinic     Clinic?          @relation(fields: [clinic_id], references: [id])
+  kind       EntryKind
+  name       String
+  active     Boolean          @default(true)
+  created_at DateTime         @default(now()) @db.Timestamptz(3)
+  entries    FinancialEntry[]
+
+  @@map("financial_categories")
+}
+
+model FinancialEntry {
+  id              String            @id @default(uuid())
+  clinic_id       String
+  clinic          Clinic            @relation(fields: [clinic_id], references: [id])
+  kind            EntryKind
+  category_id     String
+  category        FinancialCategory @relation(fields: [category_id], references: [id])
+  description     String
+  amount          Decimal           @db.Decimal(12, 2)
+  due_date        DateTime          @db.Date
+  status          EntryStatus       @default(ABERTO)
+  paid_at         DateTime?         @db.Date
+  paid_amount     Decimal?          @db.Decimal(12, 2)
+  payment_method  PaymentMethod?
+  patient_id      String?
+  patient         Patient?          @relation(fields: [patient_id], references: [id])
+  appointment_id  String?
+  appointment     Appointment?      @relation(fields: [appointment_id], references: [id])
+  health_plan_id  String?
+  health_plan     HealthPlan?       @relation(fields: [health_plan_id], references: [id])
+  supplier        String?
+  document_number String?
+  notes           String?
+  cancel_reason   String?
+  cancelled_at    DateTime?         @db.Timestamptz(3)
+  created_by_id   String?
+  created_at      DateTime          @default(now()) @db.Timestamptz(3)
+  updated_at      DateTime          @updatedAt @db.Timestamptz(3)
+
+  @@index([clinic_id, kind, due_date])
+  @@map("financial_entries")
+}
+
+enum PlatformRole {
+  SUPORTE
+  ADMIN
+}
+
+enum BillingCycle {
+  MENSAL
+  ANUAL
+}
+
+enum InvoiceStatus {
+  ABERTA
+  PAGA
+  CANCELADA
+}
+
+enum BillingMethod {
+  PIX
+  BOLETO
+  CARTAO_CREDITO
+  CARTAO_DEBITO
+  MANUAL
+}
+
+/// Fatura da assinatura da empresa cliente. Nunca excluída: cancelamento guarda o motivo.
+model Invoice {
+  id                 String         @id @default(uuid())
+  account_id         String
+  account            Account        @relation(fields: [account_id], references: [id])
+  number             Int            @default(autoincrement())
+  plan_id            String?
+  plan_name          String
+  cycle              BillingCycle
+  period_start       DateTime       @db.Date
+  period_end         DateTime       @db.Date
+  amount             Decimal        @db.Decimal(12, 2)
+  due_date           DateTime       @db.Date
+  status             InvoiceStatus  @default(ABERTA)
+  provider           String?
+  provider_charge_id String?        @unique
+  payment_method     BillingMethod?
+  checkout_url       String?
+  pix_code           String?
+  boleto_line        String?
+  charge_expires_at  DateTime?      @db.Timestamptz(3)
+  paid_at            DateTime?      @db.Timestamptz(3)
+  paid_amount        Decimal?       @db.Decimal(12, 2)
+  canceled_reason    String?
+  created_at         DateTime       @default(now()) @db.Timestamptz(3)
+  updated_at         DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
+  events             BillingEvent[]
+
+  // Unicidade (account_id, period_start) só para faturas não canceladas: índice parcial na migração.
+  @@index([account_id])
+  @@index([status, due_date])
+  @@map("invoices")
+}
+
+/// Notificações recebidas do gateway (idempotência por provider + event_id).
+model BillingEvent {
+  id          String   @id @default(uuid())
+  provider    String
+  event_id    String
+  invoice_id  String?
+  invoice     Invoice? @relation(fields: [invoice_id], references: [id])
+  type        String
+  payload     Json
+  received_at DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([provider, event_id])
+  @@map("billing_events")
+}

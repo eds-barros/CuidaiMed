@@ -1,0 +1,16 @@
+.env
+node_modules/
+.next/
+out/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+coverage/
+*.log
+.DS_Store
+next-env.d.ts
+*.tsbuildinfo
+
+# PostgreSQL portatil para rodar sem Docker
+.local/
