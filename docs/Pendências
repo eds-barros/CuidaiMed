@@ -1,0 +1,5 @@
+O que ficou pendente:
+
+Enumeração de e-mails (risco baixo): ao adicionar um membro, o gestor consegue descobrir se um e-mail já tem cadastro na plataforma. Não corrigi.
+Limites de tentativas: ficam na memória do servidor, o que basta para uma instância só. Com mais de uma, é preciso um armazenamento compartilhado, como o Redis; isso está no checklist de produção.
+Envio direto na main: o repositório estava vazio, então o primeiro commit criou a main e foi direto para ela.
